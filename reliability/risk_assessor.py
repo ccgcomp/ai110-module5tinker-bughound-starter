@@ -1,6 +1,20 @@
 from typing import Dict, List
 
 
+def _changed_line_ratio(original_lines: List[str], fixed_lines: List[str]) -> float:
+    """Fraction of original lines that no longer appear in the fixed code."""
+    if not original_lines:
+        return 0.0
+    remaining = list(fixed_lines)
+    changed = 0
+    for line in original_lines:
+        if line in remaining:
+            remaining.remove(line)
+        else:
+            changed += 1
+    return changed / len(original_lines)
+
+
 def assess_risk(
     original_code: str,
     fixed_code: str,
@@ -62,6 +76,10 @@ def assess_risk(
         score -= 5
         reasons.append("Bare except was modified, verify correctness.")
 
+    if _changed_line_ratio(original_lines, fixed_lines) > 0.5 and len(original_lines) >= 4:
+        score -= 30
+        reasons.append("Over-editing: more than half of the original lines were changed.")
+
     # ----------------------------
     # Clamp score
     # ----------------------------
@@ -80,7 +98,12 @@ def assess_risk(
     # ----------------------------
     # Auto-fix policy
     # ----------------------------
-    should_autofix = level == "low"
+    # Tightened policy: low risk alone is not enough. Never auto-apply when a
+    # High severity issue was found, a return may be gone, or the fix over-edits.
+    has_high_issue = any(str(i.get("severity", "")).lower() == "high" for i in issues)
+    blocking_reasons = ("Return statements may have been removed.", "Over-editing")
+    has_blocker = any(r.startswith(blocking_reasons) for r in reasons)
+    should_autofix = level == "low" and not has_high_issue and not has_blocker
 
     if not reasons:
         reasons.append("No significant risks detected.")
