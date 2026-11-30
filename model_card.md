@@ -15,78 +15,67 @@ Fill this out after you run BugHound in **both** modes (Heuristic and Gemini).
 
 ## 2) How does it work?
 
-Describe the workflow in your own words (plan → analyze → act → test → reflect).  
-Include what is done by heuristics vs what is done by Gemini (if enabled).
+**Plan:** `run()` logs a plan to scan, fix, then check risk. **Analyze:** heuristics look for `print(`, a bare `except:` and `TODO`. With Gemini, the analyzer prompt returns a JSON list of issues instead. **Act:** heuristics swap `print(` for `logging.info(` and rewrite bare excepts. With Gemini, the fixer prompt returns rewritten code. **Test:** `assess_risk` scores the fix from 0 to 100. **Reflect:** `should_autofix` decides between auto-applying and asking a human.
+
+Heuristics are deterministic and offline. Gemini can find more kinds of issues but is free-form, so its output has to be validated. Gemini runs were NOT done for this write-up (key stays on my machine, 20 requests/day quota), so everything below is heuristic mode and MockClient tests only.
 
 ---
 
 ## 3) Inputs and outputs
 
-**Inputs:**
+**Inputs:** the four files in `sample_code/` (cleanish, print_spam, flaky_try_except, mixed_issues) plus a comments-only file I wrote.
 
-- What kind of code snippets did you try?
-- What was the “shape” of the input (short scripts, functions, try/except blocks, etc.)?
+**Outputs (heuristic mode, real runs):**
 
-**Outputs:**
-
-- What types of issues were detected?
-- What kinds of fixes were proposed?
-- What did the risk report show?
+| Input | Issues | Score | Level | Auto-fix? |
+|---|---|---|---|---|
+| cleanish.py | none | 100 | low | yes |
+| print_spam.py | Low | 95 | low | yes |
+| flaky_try_except.py | High | 55 | medium | no |
+| mixed_issues.py | Low, High, Medium | 30 | high | no |
+| comments-only file | Low, Medium | 75 | low | **yes (wrong)** |
 
 ---
 
 ## 4) Reliability and safety rules
 
-List at least **two** reliability rules currently used in `assess_risk`. For each:
+1. **Severity deduction (High -40, Medium -20, Low -5).** Worse problems mean less trust in an automatic fix. False positive: a High issue the fix fully resolves still blocks auto-fix. False negative: an issue with an unrecognized severity word gets no deduction (now blocked earlier by the Part 2 validation).
+2. **Return-removed check.** If `return` is in the original but not the fix, subtract 30. Removing returns changes behavior. False positive: a word like "return" in a comment. False negative: a fix that changes *what* is returned still passes.
+3. **Over-editing check (new).** If more than half of the original lines no longer appear in the fix (files of 4+ lines), subtract 30. This catches Gemini rewriting a whole file to fix one print. False positive: a legitimate refactor. False negative: a fix that changes few lines but changes them wrongly.
+4. **Tightened auto-fix policy (new).** Auto-fix now needs level low AND no High-severity issue AND no return-removed or over-editing reason. With today's weights each of those alone already drops the score below 75, so this is defense in depth, not a visible change on the samples. It protects against someone retuning the weights later.
 
-- What does the rule check?
-- Why might that check matter for safety or correctness?
-- What is a false positive this rule could cause?
-- What is a false negative this rule could miss?
+**Changes I made:**
+- Part 2: `analyze()` rejects Gemini issues with a severity outside Low/Medium/High (or an empty msg) and falls back to heuristics, logging why.
+- Part 3: tightened `should_autofix` as in rule 4. Re-ran all four samples: decisions unchanged.
+- Part 4: added the over-editing rule and a MockClient-style test.
 
 ---
 
 ## 5) Observed failure modes
 
-Provide at least **two** examples:
-
-1. A time BugHound missed an issue it should have caught  
-2. A time BugHound suggested a fix that felt risky, wrong, or unnecessary  
-
-For each, include the snippet (or describe it) and what went wrong.
+1. **False positive on comments (risky fix).** Input is only comments, e.g. `# TODO: write this module` and `# print("debug") is how we used to do it`. BugHound reported a Low and a Medium issue, rewrote the comment to `# logging.info("debug")...`, added `import logging`, scored 75 (low) and said it was safe to auto-apply. Nothing was wrong with the file, so the "fix" is pure noise. Cause: the heuristics use plain substring checks and never skip comments or strings.
+2. **Over-editing scored as safe (fixed).** A fake fixer rewrote a 6-line file into three renamed functions for a single `print`. Before the guardrail it scored 95 (low) and was auto-fixable. The test `test_over_editing_fix_is_not_autofixed` fails without the new rule and passes with it.
 
 ---
 
 ## 6) Heuristic vs Gemini comparison
 
-Compare behavior across the two modes:
-
-- What did Gemini detect that heuristics did not?
-- What did heuristics catch consistently?
-- How did the proposed fixes differ?
-- Did the risk scorer agree with your intuition?
+Not compared live. I did not run Gemini (key stays local, 20/day quota), so I have no real Gemini output to report. From the code: heuristics only find three issue types and are consistent run to run; Gemini output must pass parsing and now severity validation before it is trusted. Run both modes on `mixed_issues.py` to fill this in.
 
 ---
 
 ## 7) Human-in-the-loop decision
 
-Describe one scenario where BugHound should **refuse** to auto-fix and require human review.
-
-- What trigger would you add?
-- Where would you implement it (risk_assessor vs agent workflow vs UI)?
-- What message should the tool show the user?
+Scenario: the fix heavily rewrites code (over-editing) even though the issue was Low severity. Trigger: more than half of the original lines changed. It lives in `risk_assessor.py` because that is where the policy decision is made, so the UI and the workflow both get it. Message: "This fix rewrote most of your file. Review the diff before applying."
 
 ---
 
 ## 8) Improvement idea
 
-Propose one improvement that would make BugHound more reliable *without* making it dramatically more complex.
+Make the heuristics skip comments and string literals (for example by tokenizing with Python's `tokenize` module) so the comments-only file produces no issues. That removes the false positive in failure mode 1 with little added complexity.
 
-Examples:
+---
 
-- A better output format and parsing strategy
-- A new guardrail rule + test
-- A more careful “minimal diff” policy
-- Better detection of changes that alter behavior
+## AI suggestion I revised
 
-Write your idea clearly and briefly.
+Claude proposed tightening `should_autofix` for Part 3. I accepted it, but when I checked the scores, each blocker alone already pushes the level below "low", so it changes no decision on the samples. I kept it as a safety net and wrote that down instead of claiming it fixed something. For the Part 4 guardrail I used a changed-line ratio rather than a file-length check.
