@@ -16,6 +16,9 @@ def _load_prompt(filename: str) -> str:
         return f.read()
 
 
+VALID_SEVERITIES = {"low", "medium", "high"}
+
+
 class BugHoundAgent:
     """
     BugHound runs a small agentic workflow:
@@ -87,6 +90,11 @@ class BugHoundAgent:
 
         if issues is None:
             self._log("ANALYZE", "LLM output was not parseable JSON. Falling back to heuristics.")
+            return self._heuristic_analyze(code_snippet)
+
+        invalid = self._find_invalid_issue(issues)
+        if invalid is not None:
+            self._log("ANALYZE", f"LLM output failed validation ({invalid}). Falling back to heuristics.")
             return self._heuristic_analyze(code_snippet)
 
         return issues
@@ -200,6 +208,15 @@ class BugHoundAgent:
                 }
             )
         return issues
+
+    def _find_invalid_issue(self, issues: List[Dict[str, str]]) -> Optional[str]:
+        """Return a reason string if any issue is malformed, else None."""
+        for issue in issues:
+            if issue.get("severity", "").strip().lower() not in VALID_SEVERITIES:
+                return f"invalid severity {issue.get('severity')!r}"
+            if not issue.get("msg"):
+                return "empty msg"
+        return None
 
     def _try_json_loads(self, s: str) -> Any:
         try:
