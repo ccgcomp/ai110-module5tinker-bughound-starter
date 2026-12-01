@@ -60,9 +60,20 @@ Heuristics are deterministic and offline. Gemini can find more kinds of issues b
 
 ## 6) Heuristic vs Gemini comparison
 
-Not compared live. I did not run Gemini (key stays local, 20/day quota), so I have no real Gemini output to report. From the code: heuristics only find three issue types and are consistent run to run; Gemini output must pass parsing and now severity validation before it is trusted. Run both modes on `mixed_issues.py` to fill this in.
+Real run on Nov 30 with `gemini-3.5-flash-lite`, using 4 Gemini requests. The starter's default `gemini-flash-lite-latest` had returned a 404 in an earlier project, so I used a current model. Heuristic mode here uses `MockClient`, the same as the app's "Heuristic only" setting, so its fixer returns a placeholder instead of real code.
 
----
+| Input | Mode | Issues found | Score / level | Auto-fix? |
+|---|---|---|---|---|
+| mixed_issues.py | Heuristic | print (Low), bare except (High), TODO (Medium) | 0 / high | no |
+| mixed_issues.py | Gemini | TODO (Low), print (Low), bare except (High) | 15 / high | no |
+| cleanish.py | Heuristic | none | 100 / low | yes |
+| cleanish.py | Gemini | none | 100 / low | yes |
+
+**Detection:** both modes found the same three problems in `mixed_issues.py`. Gemini rated the TODO as Low where the heuristic rule says Medium, and it explained *why* a bare except is risky: it also catches SystemExit and KeyboardInterrupt. Both modes correctly left `cleanish.py` alone. Gemini's JSON passed parsing and my severity validation on both files, so no fallback happened.
+
+**Fixes:** Gemini's fix was small and mostly sensible. It removed the `print`, changed `except:` to `except Exception:`, and kept both `return` lines. But it also **deleted the TODO comment, even though the comment says it is intentional.** That is a real over-edit of something the author marked as wanted.
+
+**Risk decision:** my over-editing rule fired on Gemini's fix ("more than half of the original lines were changed"), even though only 3 non-blank lines changed: the TODO comment, the print, and the except. The rule counts deleted **blank lines** as changed lines, so in this 9-line file 5 lines counted as changed (56%). Without the 2 blank lines it would be 3 of 7 (43%) and the rule would not fire. Auto-fix was blocked anyway because of the High-severity issue, so the decision was right, but the over-editing reason itself was a false positive. A better version would ignore blank lines when computing the ratio.
 
 ## 7) Human-in-the-loop decision
 
